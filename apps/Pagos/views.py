@@ -1,4 +1,5 @@
 import logging
+import unicodedata
 from functools import wraps
 from time import perf_counter
 from uuid import uuid4
@@ -13,7 +14,8 @@ from .models import pagos, informacionPagos, estatusPagos
 from apps.Clientes.models import colonias, clientes
 from .forms import InformacionPagoForm, ClienteForm, DireccionForm, PagoForm
 from django.http import JsonResponse
-from django.db.models import Q
+from django.db.models import CharField, F, Q, Value
+from django.db.models.functions import Cast, Lower, Replace
 
 
 logger = logging.getLogger(__name__)
@@ -91,6 +93,24 @@ def registrarServicio(request):
         return redirect('pagos:indexPagos')
     
      # Todos los formularios son válidos
+    
+    etapa = "validar_referencia"
+    referencia = info_pago_form.cleaned_data["iReferencia"]
+
+    if informacionPagos.objects.filter(iReferencia=referencia).exists():
+            logger.warning(
+                "id=%s vista=registrarServicio referencia_duplicada=%s",
+                request.log_id,
+                referencia
+            )
+
+            messages.warning(
+                request,
+                f'La referencia {referencia} ya se encuentra registrada.'
+            )
+
+    return redirect('pagos:indexPagos')
+    
     etapa = "iniciar_transaccion"
     try:
         with transaction.atomic():
@@ -130,26 +150,51 @@ def registrarServicio(request):
     return redirect('pagos:indexPagos')
 
 
+def normalizar_busqueda(texto):
+    texto = unicodedata.normalize('NFD', texto)
+    return ''.join(
+        caracter for caracter in texto.lower()
+        if unicodedata.category(caracter) != 'Mn' and caracter not in ".´'"
+    )
+
+
+def campo_normalizado(campo):
+    expresion = Cast(F(campo), output_field=CharField())
+    for original, reemplazo in (
+        ('á', 'a'), ('é', 'e'), ('í', 'i'), ('ó', 'o'), ('ú', 'u'),
+        ('ü', 'u'), ('ñ', 'n'), ('Á', 'A'), ('É', 'E'), ('Í', 'I'),
+        ('Ó', 'O'), ('Ú', 'U'), ('Ü', 'U'), ('Ñ', 'N'),
+        ('.', ''), ('´', ''), ("'", ''), ('\u0301', ''), ('\u0303', ''), ('\u0308', ''),
+    ):
+        expresion = Replace(expresion, Value(original), Value(reemplazo))
+    return Lower(expresion)
+
+
 @registrar_logs
 @require_GET
 def buscarCliente(request):
 
-    texto = request.GET.get('q', '').strip()
+    texto = normalizar_busqueda(request.GET.get('q', '').strip())
 
-    if len(texto) < 2:
+    if len(texto.replace(' ', '')) < 2:
         return JsonResponse({'resultados': []})
 
+    campos = {
+        'nombre_busqueda': 'cNombre',
+        'paterno_busqueda': 'cApellidoPaterno',
+        'materno_busqueda': 'cApellidoMaterno',
+        'referencia_busqueda': 'idInfoPago__iReferencia',
+        'alias_busqueda': 'cAlias',
+    }
     consulta = Q()
     for termino in texto.split():
-        consulta &= (
-            Q(cNombre__icontains=termino) |
-            Q(cApellidoPaterno__icontains=termino) |
-            Q(cApellidoMaterno__icontains=termino) |
-            Q(idInfoPago__iReferencia__icontains=termino) |
-            Q(cAlias__icontains=termino)
-        )
+        coincidencias = Q()
+        for campo in campos:
+            coincidencias |= Q(**{f'{campo}__contains': termino})
+        consulta &= coincidencias
     clientesEncontrados = (
         clientes.objects.select_related('idInfoPago')
+        .annotate(**{nombre: campo_normalizado(campo) for nombre, campo in campos.items()})
         .filter(consulta)
         .order_by('cNombre', 'cApellidoPaterno', 'pk')[:10]
     )
