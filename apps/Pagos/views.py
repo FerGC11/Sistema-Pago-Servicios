@@ -97,7 +97,7 @@ def registrarServicio(request):
     etapa = "validar_referencia"
     referencia = info_pago_form.cleaned_data["iReferencia"]
 
-    if informacionPagos.objects.filter(iReferencia=referencia).exists():
+    if referencia is not None and informacionPagos.objects.filter(iReferencia=referencia).exists():
             logger.warning(
                 "id=%s vista=registrarServicio referencia_duplicada=%s",
                 request.log_id,
@@ -109,7 +109,7 @@ def registrarServicio(request):
                 f'La referencia {referencia} ya se encuentra registrada.'
             )
 
-    return redirect('pagos:indexPagos')
+            return redirect('pagos:indexPagos')
     
     etapa = "iniciar_transaccion"
     try:
@@ -122,8 +122,6 @@ def registrarServicio(request):
             # 3. Guardar dirección
             etapa = "guardar_direccion"
             direccion = direccion_form.save(commit=False)
-            direccion.idestado_id = 1
-            direccion.idmunicipio_id = 1
             direccion.save()
 
             # 4. Guardar cliente con sus relaciones
